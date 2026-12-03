@@ -259,10 +259,36 @@ export function installFakeDom() {
   document.append(body);
   globalThis.window = Object.assign(globalThis, {
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener: addWindowListener,
+    removeEventListener: removeWindowListener,
   });
   globalThis.CSS = { escape: (value) => value };
 
   return { body, document };
+}
+
+/**
+ * window 级监听器登记表：CanvasAdapter 的 resize 重测靠它，
+ * 测试里用 fireWindow() 触发、windowListenerCount() 断言 detach 后不留挂。
+ */
+const windowListeners = {};
+
+function addWindowListener(type, handler) {
+  (windowListeners[type] ??= []).push(handler);
+}
+
+function removeWindowListener(type, handler) {
+  windowListeners[type] = (windowListeners[type] ?? []).filter((fn) => fn !== handler);
+}
+
+export function fireWindow(type) {
+  for (const handler of windowListeners[type] ?? []) {
+    handler({ type });
+  }
+}
+
+export function windowListenerCount(type) {
+  return (windowListeners[type] ?? []).length;
 }
 
 /** 让微任务队列跑完（transport 的 Promise 链）。 */

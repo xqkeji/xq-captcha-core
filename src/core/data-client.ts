@@ -21,6 +21,12 @@ export class DataClient {
       throw new Error(errorMessage(parsed) ?? '验证码数据格式不正确');
     }
 
+    if (data.success === false) {
+      // 限流等出图失败也是合法的 CaptchaData 形状（success 布尔 + 空 image_base64），
+      // 放行到 render 只会得到「图片加载失败」，把后端给的真实原因吞掉。
+      throw new Error(data.message ?? errorMessage(parsed) ?? '验证码暂时无法获取，请稍后重试');
+    }
+
     return data;
   }
 }
@@ -37,7 +43,13 @@ function errorMessage(value: unknown): string | null {
     return null;
   }
 
-  return typeof root.message === 'string' && root.message !== '' ? root.message : null;
+  const payload = typeof root.data === 'object' && root.data !== null ? (root.data as Record<string, unknown>) : null;
+
+  return messageOf(root.message) ?? messageOf(payload?.message);
+}
+
+function messageOf(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
 }
 
 /**
@@ -68,9 +80,10 @@ function unwrap(value: unknown): unknown {
     return value;
   }
 
+  // success 只作缺省值：信封里的业务字段优先，别让 {code:200,data:{success:false}} 被洗成成功。
   return {
-    ...(payload as Record<string, unknown>),
     success: true,
+    ...(payload as Record<string, unknown>),
   };
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fakeNode, installFakeDom } from './helpers/fake-dom.mjs';
+import { fakeNode, fireWindow, installFakeDom, windowListenerCount } from './helpers/fake-dom.mjs';
 
 /**
  * CanvasAdapter 是所有「有背景画布」的类型共同继承的一层，
@@ -123,4 +123,82 @@ test('解码失败时抛给门面：不显形、不就绪、不画空图', async
   assert.deepEqual(canvas.paintOps ?? [], []);
   assert.equal(ctx.state.imgLoaded, false);
   assert.equal(seen.hide, 0);
+});
+
+test('解码在途时换图：陈旧一轮不落笔也不放行', async () => {
+  const { adapter, canvas, ctx, seen } = probe();
+  let round = 'probe#1';
+
+  Object.defineProperty(ctx, 'roundId', { get: () => round, configurable: true });
+
+  const pending = adapter.paintBackground({
+    bg_width: 320,
+    image_base64: 'data:image/png;base64,ok',
+  });
+
+  round = 'probe#2';
+  const image = await pending;
+
+  assert.equal(image, null);
+  assert.deepEqual(canvas.paintOps ?? [], [], '旧图盖住新图会让用户照着错的图作答');
+  assert.equal(canvas.style.display, undefined, '陈旧渲染不显形');
+
+  adapter.markReady();
+  assert.equal(ctx.state.imgLoaded, false, '不是当前轮的成果不得放行作答');
+  assert.equal(seen.hide, 0);
+});
+
+test('窗口尺寸变化后重测量、重画背景并走子类工序，detach 即失效', async () => {
+  const { adapter, canvas, ctx } = probe();
+  let repainted = 0;
+
+  adapter.repaint = () => {
+    repainted++;
+  };
+  adapter.attach();
+  assert.equal(windowListenerCount('resize'), 1);
+
+  await adapter.paintBackground({ bg_width: 320, image_base64: 'data:image/png;base64,ok' });
+  adapter.markReady();
+  const scaleBefore = ctx.state.scale;
+  assert.equal(repainted, 0, '首绘不走 resize 工序');
+
+  canvas.getBoundingClientRect = () => ({ width: 160, height: 100 });
+  fireWindow('resize');
+
+  assert.notEqual(ctx.state.scale, scaleBefore, 'scale 要按新的显示宽度重算');
+  assert.equal(ctx.state.scale, 160 / 320);
+  assert.equal(repainted, 1, '叠加层要跟着重算折算');
+  assert.deepEqual(canvas.paintOps.map(([op]) => op), ['drawImage', 'drawImage']);
+
+  adapter.detach();
+  assert.equal(windowListenerCount('resize'), 0);
+  canvas.getBoundingClientRect = () => ({ width: 320, height: 200 });
+  fireWindow('resize');
+  assert.equal(ctx.state.scale, 160 / 320, 'detach 之后不再重算');
+  assert.equal(repainted, 1);
+});
+
+test('换图未完成时 resize 不动手', async () => {
+  const { adapter, canvas, ctx } = probe();
+  let repainted = 0;
+  let round = 'probe#1';
+
+  Object.defineProperty(ctx, 'roundId', { get: () => round, configurable: true });
+  adapter.repaint = () => {
+    repainted++;
+  };
+  adapter.attach();
+  await adapter.paintBackground({ bg_width: 320, image_base64: 'data:image/png;base64,ok' });
+
+  adapter.clearCanvas();
+  round = 'probe#2';
+  const scale = ctx.state.scale;
+  canvas.getBoundingClientRect = () => ({ width: 160, height: 100 });
+  fireWindow('resize');
+
+  assert.equal(ctx.state.scale, scale, '这一轮已无背景图，resize 不该改折算基准');
+  assert.equal(repainted, 0, '新一轮图还没到，等它自己测');
+
+  adapter.detach();
 });

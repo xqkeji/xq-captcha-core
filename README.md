@@ -56,6 +56,12 @@ roundId / phase / acceptsInput / commit / setHint / emitRefresh`，不要自行�
 上报换图、解码、显形、测量、落笔这套渲染仪式由基类的 `paintBackground()` 完成，画完调 `markReady()`
 放行作答，`state.imgLoaded` 就不再被类型包直写；换图前的收场走 `clearCanvas()`。
 
+`paintBackground()` 还管两件容易写漏的事：**换图竞态**——解码在途时若轮次已变（`ctx.roundId` 变了），
+它不落笔并返回 `null`，`markReady()` 同样空转，避免旧图盖住新图让用户照着错的图作答；
+**视口变化**——`attach()` 绑 `window` 的 `resize`，重测量、按新尺寸重画背景，再调子类的
+`repaint()`（默认空实现，有叠加层的类型在里面重算折算与图层）。覆盖 `attach()` / `detach()`
+时必须 `super.attach()` / `super.detach()`，否则这两件事一起失效。
+
 ### 接入新类型清单
 
 1. **JS 适配包**：继承 `BaseCaptcha`，提供 `CaptchaHooks`（日志前缀、`type`、默认选项、弹窗外壳
@@ -78,6 +84,10 @@ roundId / phase / acceptsInput / commit / setHint / emitRefresh`，不要自行�
    `submitting`，闸门自然关闭。
 7. **门面壳不必自存适配器**：`BaseCaptcha` 的 `adapter` 是 `protected readonly` 且带泛型参数
    （`class MyCaptcha extends BaseCaptcha<MyAdapter>`），自己的取值器直接 `this.adapter.xxx` 即可。
+8. **`render()` 要接住 `paintBackground()` 返回的 `null`**：null 表示这一轮在解码期间已被更新的轮次
+   取代，直接 `return`——别画自己的叠加层，也别 `markReady()`。
+9. **覆盖 `attach()` / `detach()` 必须调 `super`**：`window` 的 resize 绑定与解绑在 `CanvasAdapter` 里，
+   漏掉 super 等于把这层静默删掉，且不报错。
 
 ## 导出
 
@@ -99,7 +109,7 @@ roundId / phase / acceptsInput / commit / setHint / emitRefresh`，不要自行�
 | `TokenStore` | 令牌与通过态的前端缓存 |
 | `Callbacks` | 宿主回调注册表，`clear()` 用于 dispose 后彻底失效 |
 | `PointRecorder` | 作答坐标 + 相对时间戳采集：`begin()` 锚定手势起点，未 begin 时首个 `record()` 自锚定，坐标取整到图片像素 |
-| `CanvasAdapter` | 可选适配器基类：`paintBackground()` 跑完背景渲染仪式并返回解码好的图片，`markReady()` 是 `state.imgLoaded` 的唯一出口，`clearCanvas()` 负责换图前的收场 |
+| `CanvasAdapter` | 可选适配器基类：`paintBackground()` 跑完背景渲染仪式并返回解码好的图片（轮次已换则返回 `null` 且不落笔），`markReady()` 是 `state.imgLoaded` 的唯一出口且只认当前轮，`clearCanvas()` 负责换图前的收场，`resize` 重测重画后调 `repaint()` |
 
 ## 安全边界
 
@@ -110,6 +120,24 @@ curl、改 DOM、直接打接口都能绕过它。它的作用只是让用户填
 （见 `config/captcha.php` 的校验模式配置）。另外 `captchacheck` 请求**永远不带 token** 字段——
 后端是 dual 模式，收到 token 会走令牌二次校验并把它消费掉，后续表单提交必然失败；
 token 只能由校验成功的响应下发。
+
+`frontend_only` 模式下后端返回的是字面量 `token: 'frontend_only'`，前端会照原样缓存并写进隐藏字段。
+这条路径由后端 `security.allow_frontend_only`（默认 `false`，未显式开启即抛错）把住，
+前端不识别也不伪造令牌。
+
+### 出图响应判定
+
+`DataClient.load()` 对 `dataUrl` 的响应做三层判断，任一层不过即抛错、本轮判失败、遮罩转错误态：
+
+1. **形状**：`success` 必须是布尔、`type` 等于本包类型或为 `null`、`image_base64` 必须是字符串。
+2. **业务失败**：`success === false` 直接抛错——限流响应（`xqkeji/captcha` 返回
+   `{success:false, type:null, image_base64:'', message:'请求过于频繁…'}`）本身就是合法形状，
+   放行到 `render()` 只会得到「图片加载失败」，把后端给的真实原因吞掉。
+3. **文案回落**：优先 `data.message`，再退到顶层或 `{code,data}` 信封内层的 `message`，
+   最后才是「验证码暂时无法获取，请稍后重试」。「数据格式不正确」只在形状不过时报。
+
+信封 `{code:200, data:{…}}` 会被解包，但 `success` 只作缺省值：内层显式写了
+`success:false` 时业务字段优先，不会被信封洗成成功。
 
 ### 校验响应判定
 
@@ -133,7 +161,7 @@ token 只能由校验成功的响应下发。
 ```bash
 npm install
 npm run typecheck
-npm test        # 76 项：轮次状态机、响应判定优先级、选项合并、transport、载荷、门面编排、输入闸门、画布渲染仪式、表单守卫与归属、坐标采集器、新类型接入
+npm test        # 83 项：轮次状态机、响应判定优先级、出图失败与限流文案、选项合并、transport、载荷、门面编排、输入闸门、画布渲染仪式与陈旧落笔、resize 重测、表单守卫与归属、坐标采集器、新类型接入
 npm run build   # dist/index.{mjs,cjs,d.ts} + dist/logic.*
 ```
 
