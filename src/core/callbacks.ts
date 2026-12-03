@@ -26,4 +26,9 @@ export class Callbacks {
       console.error(`${this.logPrefix}: ${name} 回调抛出异常`, error);
     }
   }
+
+  /** dispose 后清空所有回调：迟到的响应即使绕过守卫，也再也碰不到宿主代码。 */
+  clear(): void {
+    this.handlers.clear();
+  }
 }

@@ -1,4 +1,4 @@
-import type { Dom } from '../core/dom';
+import type { Dom } from './dom';
 
 const OK_VISIBLE_MS = 3000;
 const ERROR_VISIBLE_MS = 2000;

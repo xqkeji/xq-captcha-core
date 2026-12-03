@@ -13,22 +13,55 @@ export class HttpError extends Error {
   }
 }
 
+/** 请求被调用方主动中止（换图 / 关闭弹窗 / dispose），不代表任何用户可见的错误。 */
+export class AbortError extends Error {
+  constructor(message = 'captcha request aborted') {
+    super(message);
+    this.name = 'AbortError';
+  }
+}
+
+/** AbortController.abort() 在浏览器里抛 DOMException，在 Node 里抛 AbortError。 */
+export function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof AbortError ||
+    (typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError')
+  );
+}
+
 export type HttpMethod = 'GET' | 'POST';
 
 export interface Transport {
   /**
-   * 2xx 时 resolve 响应文本，其余情况 reject HttpError。
+   * 2xx 时 resolve 响应文本，其余情况 reject HttpError，被中止则 reject AbortError。
    * data 允许任意可 JSON 序列化的值（如点选坐标数组），不再限定为字符串。
+   * signal 让上一轮的请求在换图 / dispose 时真正取消，而不是等响应回来再丢弃。
    */
-  request(method: HttpMethod, url: string, data?: Record<string, unknown>): Promise<string>;
+  request(
+    method: HttpMethod,
+    url: string,
+    data?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<string>;
 }
 
 export class FetchTransport implements Transport {
   constructor(private readonly timeout: number) {}
 
-  async request(method: HttpMethod, url: string, data?: Record<string, unknown>): Promise<string> {
+  async request(
+    method: HttpMethod,
+    url: string,
+    data?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) {
+      throw new AbortError();
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeout);
+    const onExternalAbort = (): void => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
 
     let target = url;
     let body: string | undefined;
@@ -63,17 +96,25 @@ export class FetchTransport implements Transport {
       const text = await response.text();
 
       if (!response.ok) {
+        if (signal?.aborted) {
+          throw new AbortError();
+        }
         throw new HttpError(response.status, text);
       }
 
       return text;
     } catch (error) {
-      if (error instanceof HttpError) {
+      if (error instanceof HttpError || error instanceof AbortError) {
         throw error;
+      }
+      // 外部中止优先于超时判定，否则换图会被误报成「请求超时，请重试」。
+      if (signal?.aborted) {
+        throw new AbortError();
       }
       throw new HttpError(controller.signal.aborted ? -1 : 0, '');
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }

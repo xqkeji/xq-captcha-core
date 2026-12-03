@@ -1,4 +1,4 @@
-import type { Dom } from '../core/dom';
+import type { Dom } from './dom';
 import type { Theme as ThemeName } from '../core/types';
 
 /**

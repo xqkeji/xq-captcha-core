@@ -10,8 +10,9 @@ export class DataClient {
     private readonly expectedType: CaptchaType,
   ) {}
 
-  async load(): Promise<CaptchaData> {
-    const body = await this.transport.request('GET', this.options.dataUrl);
+  /** signal 传入本轮的 AbortSignal：换图 / 关闭 / dispose 时在途请求真正取消。 */
+  async load(signal?: AbortSignal): Promise<CaptchaData> {
+    const body = await this.transport.request('GET', this.options.dataUrl, undefined, signal);
     const parsed: unknown = JSON.parse(body);
     const data = unwrap(parsed);
 

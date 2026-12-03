@@ -1,52 +1,35 @@
 import type { CaptchaType } from './types';
 
 /**
- * 一轮验证的几何与开关状态。
- * 轨迹归 TrackRecorder、点击点归 ClickHandler，各自持有自己的数据。
+ * 内核持有的共享状态：本轮图片的几何信息 + 交互锁。
+ *
+ * 刻意不含任何类型特有字段（点击字符数、滑块位移、raf 句柄等），那些属于
+ * 各自适配器的内部状态；也不含 token / passed / challengeId，它们分别归
+ * TokenStore 与 Round 管。
  */
-export class State {
+export class RoundState {
   constructor(public type: CaptchaType) {}
 
+  /** 后端下发的图片像素尺寸（坐标换算基准）。 */
   imgWidth = 240;
   imgHeight = 150;
+  /** 显示像素 / 图片像素 的缩放比及其倒数。 */
   scale = 1;
   invScale = 1;
+  /** 图片是否已绘制可用：未可用时不接受作答。 */
   imgLoaded = false;
+  /** 交互锁：加载中或提交中不接受新的输入。 */
   busy = false;
-  passed = false;
-  token: string | null = null;
-  /** 当前这张图对应的 challenge_id；换图 / 重置 / 校验作废时清空。 */
-  challengeId: string | null = null;
 
-  // slide 特有
-  markWidth = 50;
-  markTopY = 0;
-  markOffset = 0;
-  maxOffset = 0;
-  moving = false;
-  rafId: number | null = null;
-
-  // click 特有
-  charCount = 4;
-
+  /** 开启全新一次验证（show / reset）。 */
   beginRound(): void {
-    this.passed = false;
-    this.token = null;
     this.busy = false;
     this.imgLoaded = false;
-    this.challengeId = null;
   }
 
+  /** 换图（refresh）：旧图作废，但弹窗仍在。 */
   beginRefresh(): void {
-    this.imgLoaded = false;
     this.busy = false;
-    this.challengeId = null;
-  }
-
-  cancelFrame(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.imgLoaded = false;
   }
 }

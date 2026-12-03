@@ -1,11 +1,13 @@
-import type { Dom } from '../core/dom';
+import type { Dom } from './dom';
 import type { BaseOptions } from '../core/options';
 
 export interface TriggerClasses {
   /** 呼吸点类名（点选包为 xq-captcha-pulse，滑动包为 xq-captcha-ripple）。 */
   ripple: string;
   /** 验证通过类名（点选包走 btn-success，滑动包走 xq-captcha-verified）。 */
-  verified: string;
+  success: string;
+  /** 通过态是否需要摘掉 btn-outline-primary（点选包换成实心 btn-success）。 */
+  successSolid?: boolean;
 }
 
 /**
@@ -30,7 +32,7 @@ export class Trigger {
 
     for (const node of this.nodes()) {
       node.classList.add('btn', 'btn-outline-primary');
-      this.render(node, this.options.placeholder, this.options.showRipple);
+      this.render(node, this.options.placeholder, this.options.showRipple, null);
       this.bound.add(node);
       node.addEventListener('click', onOpen);
     }
@@ -48,38 +50,35 @@ export class Trigger {
   }
 
   showPlaceholder(): void {
-    this.renderAll(this.options.placeholder, this.options.showRipple);
+    this.renderAll(this.options.placeholder, this.options.showRipple, null);
   }
 
   showSuccess(): void {
-    this.renderAll(this.options.successText, false);
+    this.renderAll(this.options.successText, false, this.classes.success);
   }
 
   showFail(): void {
-    this.renderAll(this.options.failText, false);
+    this.renderAll(this.options.failText, false, null);
   }
 
-  /** 成功后是否使用 btn-success（点选包 true，滑动包用自定义 verified 类）。 */
-  setSuccessStyle(useBtnSuccess: boolean): void {
-    this.useBtnSuccess = useBtnSuccess;
-  }
-
-  private useBtnSuccess = false;
-
-  private renderAll(text: string, ripple: boolean): void {
+  private renderAll(text: string, ripple: boolean, success: string | null): void {
     for (const node of this.nodes()) {
-      this.render(node, text, ripple);
+      this.render(node, text, ripple, success);
     }
   }
 
-  private render(node: HTMLElement, text: string, ripple: boolean): void {
+  private render(node: HTMLElement, text: string, ripple: boolean, success: string | null): void {
     node.textContent = text;
-    node.classList.remove(this.classes.verified, 'btn-success');
+    node.classList.remove(this.classes.success);
     node.classList.toggle(this.classes.ripple, ripple);
 
-    if (this.useBtnSuccess) {
-      node.classList.add('btn-success');
-      node.classList.remove('btn-outline-primary');
+    if (this.classes.successSolid) {
+      // 实心通过态要换掉描边按钮，复位时必须换回来，否则触发器失去配色。
+      node.classList.toggle('btn-outline-primary', !success);
+    }
+
+    if (success) {
+      node.classList.add(success);
     }
   }
 

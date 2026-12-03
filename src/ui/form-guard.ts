@@ -1,8 +1,13 @@
-import type { Dom } from '../core/dom';
+import type { Dom } from './dom';
 import type { BaseOptions } from '../core/options';
 
 /**
  * 令牌字段与原生表单守卫。
+ *
+ * **这不是安全边界。** `setCustomValidity` 与隐藏字段只存在于浏览器里，
+ * 任何绕过前端提交的请求（curl、改 DOM、直接打接口）都不会经过它。
+ * 服务端必须对令牌做二次校验（xqkeji/captcha 的 `SecondaryToken::verify(token, type)`），
+ * 本类的职责只是让用户在填错时看到提示、不白跑一次提交。
  *
  * 两种模式：
  * 1. 守卫模式：宿主页在触发器所属表单内静态写好同名 input（type=text +
@@ -14,7 +19,7 @@ import type { BaseOptions } from '../core/options';
  * 查找与写入限定在触发器所属表单内，避免同页多个验证码实例共用默认
  * inputName（xq_captcha_token）时互相串写。
  */
-export class HiddenInput {
+export class FormGuard {
   private form: HTMLFormElement | null = null;
   private guard: HTMLInputElement | null = null;
   private fallback: HTMLInputElement | null = null;
@@ -92,11 +97,6 @@ export class HiddenInput {
     this.fallback?.remove();
     this.fallback = null;
     this.form = null;
-  }
-
-  /** 兼容旧调用：等同 block()，保留 remove 方法名避免外部破坏。 */
-  remove(): void {
-    this.block();
   }
 
   /** 在触发器所属表单内解析静态守卫元素；找不到则不启用守卫模式。 */

@@ -1,15 +1,19 @@
 import { Callbacks } from './core/callbacks';
 import { DataClient } from './core/data-client';
-import { Dom } from './core/dom';
+import { isAbortError } from './core/http';
 import { createTransport, resolveOptions, type BaseOptions } from './core/options';
-import { State } from './core/state';
-import type { CaptchaData, CaptchaType, CheckResult, Theme as ThemeName } from './core/types';
+import { RoundController } from './core/round';
+import { RoundState } from './core/state';
+import { TokenStore } from './core/tokens';
+import type { CaptchaType, CheckResult, Theme as ThemeName } from './core/types';
 import type { Transport } from './core/http';
-import { HiddenInput } from './ui/hidden-input';
-import { Message, type MessageSelectors } from './ui/message';
-import { ModalHost } from './ui/modal-host';
-import { Theme } from './ui/theme';
+import type { Round } from './core/round';
+import { CaptchaDialog, type DialogHooks } from './ui/captcha-dialog';
+import { Dom } from './ui/dom';
+import { FormGuard } from './ui/form-guard';
+import { Loading, type LoadingSpec } from './ui/loading';
 import { Trigger, type TriggerClasses } from './ui/trigger';
+import type { CaptchaAdapter, CaptchaContext } from './adapter';
 import { Submitter, type SubmitOutcome } from './verify/submitter';
 import { buildCheckPayload } from './verify/payload';
 
@@ -17,86 +21,36 @@ const SUCCESS_HIDE_MS = 2000;
 const FAIL_REFRESH_MS = 1200;
 export const FORM_ERROR_EVENT = 'xq.form.error';
 
+/** 类型包的静态声明：日志前缀、类型标识、默认选项与 DOM 契约。 */
 export interface CaptchaHooks {
   logPrefix: string;
   type: CaptchaType;
   defaultOptions: BaseOptions;
-  modalSelector: string;
-  contentSelector: string;
-  shakeClass: string;
-  messageSelectors: MessageSelectors;
-  triggerClasses: TriggerClasses;
-  triggerSelector: string;
-  /** 是否由 Modal 的 hide.bs.modal 上报用户主动关闭（点选包用 data-bs-dismiss，需要；滑动包自己绑关闭按钮，不需要）。 */
-  useModalCloseHook?: boolean;
-}
-
-/** 基类注入给类型特有行为的共享上下文。 */
-export interface CaptchaContext {
-  dom: Dom;
-  state: State;
-  options: BaseOptions;
-  type: CaptchaType;
-  /** 提交类型特有 payload 到检验接口（值可为数组/数字等可 JSON 序列化的类型）。
-   *  challenge_id 由基类自动附加，行为子类不需要关心。 */
-  submit(data: Record<string, unknown>): void;
-  /** 上报 refresh 回调。 */
-  emitRefresh(): void;
+  /** 弹窗外壳的 DOM 契约（选择器、抖动类、关闭上报方式）。 */
+  shell: DialogHooks;
+  /** 画布加载遮罩的结构差异。 */
+  loading: LoadingSpec;
+  /** 触发按钮：选择器 + 状态类名（成功态样式也在这里声明，核心不再判类型）。 */
+  trigger: { selector: string; classes: TriggerClasses };
 }
 
 /**
- * 类型特有行为。基类只做通用编排，所有与画布 / 交互 / 标记有关的动作
- * 都由此接口注入，确保重构不改变原有行为顺序。
- */
-export abstract class CaptchaBehaviour {
-  /** 由基类在构造时注入，子类所有方法都通过它访问共享状态。 */
-  protected ctx!: CaptchaContext;
-
-  bindContext(ctx: CaptchaContext): void {
-    this.ctx = ctx;
-    this.onContextReady();
-  }
-
-  /** 上下文就绪后创建依赖 state/dom 的内部组件。 */
-  protected onContextReady(): void {}
-
-  abstract buildModal(options: BaseOptions): HTMLElement;
-  abstract attachInteraction(): void;
-  abstract detachInteraction(): void;
-
-  /** show() 时重置交互（点选清空标记，滑动挂起并归零滑块）。 */
-  abstract resetForShow(): void;
-  /** hide() 时中止进行中的交互（滑动挂起拖动/键盘提交）。 */
-  abstract suspendInteraction(): void;
-  /** refresh() 时重置画布/图层并显示 loading。 */
-  abstract prepareRefresh(): void;
-  /** 应用后端数据（绘制画布、更新状态、隐藏 loading）。 */
-  abstract applyData(data: CaptchaData): Promise<void>;
-  /** 失败反馈（点选标记错误点）。 */
-  abstract markFailures(): void;
-  /** 失败后自动换图前的额外清理（点选清空点击点）。 */
-  abstract beforeFailRefresh(): void;
-  /** 弹窗完全显示后（滑动需重新测量画布）。 */
-  onModalShown?(): void;
-  /** 数据/图片加载失败时把 loading 切换为错误态（不自动刷新）。 */
-  onDataError?(): void;
-}
-
-/**
- * 点选 / 滑动验证码共用的门面编排。
- * 公开 API 全部在此实现，类型差异由 CaptchaBehaviour 注入。
+ * 点选 / 滑动 / 后续新类型验证码共用的门面编排。
+ * 公开 API 全部在此实现；类型差异由 CaptchaAdapter（交互与绘制）
+ * 和 CaptchaHooks（选择器与类名）注入，内核只做状态与请求编排。
  */
 export abstract class BaseCaptcha {
   protected readonly options: BaseOptions;
   protected readonly dom: Dom;
-  protected readonly state: State;
+  protected readonly state: RoundState;
   protected readonly callbacks: Callbacks;
+  protected readonly tokens: TokenStore;
+  protected readonly rounds: RoundController;
 
-  protected readonly modal: ModalHost;
-  protected readonly message: Message;
-  protected readonly theme: Theme;
+  protected readonly dialog: CaptchaDialog;
+  protected readonly loading: Loading;
   protected readonly trigger: Trigger;
-  protected readonly hiddenInput: HiddenInput;
+  protected readonly guard: FormGuard;
   protected dataClient: DataClient;
   protected submitter: Submitter;
   private transport: Transport;
@@ -104,58 +58,57 @@ export abstract class BaseCaptcha {
   private successHideTimer: number | null = null;
   private failRefreshTimer: number | null = null;
   private formErrorHandler: ((event: Event) => void) | null = null;
-  /** 出图请求序号：双击 init / 重复 refresh 时只认最后一次，避免旧图配新 challenge_id。 */
-  private refreshSeq = 0;
+  /** dispose 终态：所有在途回调、定时器与事件监听一律失效。 */
+  private disposed = false;
 
   private readonly outcome: SubmitOutcome = {
-    onSuccess: (result) => this.handleSuccess(result),
-    onFailure: (message) => this.handleFail(message),
+    onSuccess: (result, round) => this.handleSuccess(result, round),
+    onFailure: (message, round) => this.handleFail(message, round),
   };
 
   constructor(
-    protected readonly behaviour: CaptchaBehaviour,
+    protected readonly adapter: CaptchaAdapter,
     protected readonly hooks: CaptchaHooks,
     options: Partial<BaseOptions> = {},
   ) {
     this.options = resolveOptions(hooks.defaultOptions, options);
     this.dom = new Dom();
-    this.state = new State(hooks.type);
+    this.state = new RoundState(hooks.type);
     this.callbacks = new Callbacks(hooks.logPrefix);
+    this.tokens = new TokenStore();
+    this.rounds = new RoundController(hooks.type);
+    this.loading = new Loading(this.dom, hooks.loading);
 
-    behaviour.bindContext({
+    const rounds = this.rounds;
+    const context: CaptchaContext = {
       dom: this.dom,
       state: this.state,
       options: this.options,
       type: hooks.type,
-      submit: (data) => this.submit(data),
+      loading: this.loading,
+      get roundId(): string | null {
+        return rounds.active?.roundId ?? null;
+      },
+      commit: () => this.commit(),
+      setHint: (text) => this.dialog.setHint(text),
       emitRefresh: () => this.emitRefresh(),
-    });
+    };
+    this.adapter.bindContext(context);
 
-    this.modal = new ModalHost(
+    this.dialog = new CaptchaDialog(
       this.dom,
-      hooks.modalSelector,
-      hooks.contentSelector,
-      hooks.shakeClass,
+      hooks.shell,
       {
-        onUserClose: hooks.useModalCloseHook
-          ? () => {
-              this.callbacks.emit('close');
-              this.callbacks.emit('hide');
-            }
-          : undefined,
-        onShown: () => this.behaviour.onModalShown?.(),
+        onUserClose: () => {
+          this.callbacks.emit('close');
+          this.hide();
+        },
+        onShown: () => this.adapter.onShown(),
+        onRefresh: () => this.refresh(),
       },
     );
-    this.message = new Message(this.dom, hooks.messageSelectors);
-    this.theme = new Theme(this.dom, hooks.modalSelector);
-    this.trigger = new Trigger(
-      this.dom,
-      this.options,
-      hooks.triggerClasses,
-      hooks.triggerSelector,
-    );
-    this.trigger.setSuccessStyle(hooks.type === 'click');
-    this.hiddenInput = new HiddenInput(this.dom, this.options);
+    this.trigger = new Trigger(this.dom, this.options, hooks.trigger.classes, hooks.trigger.selector);
+    this.guard = new FormGuard(this.dom, this.options);
 
     this.transport = createTransport(this.options);
     this.dataClient = new DataClient(this.options, this.transport, hooks.type);
@@ -163,6 +116,10 @@ export abstract class BaseCaptcha {
   }
 
   init(options?: Partial<BaseOptions>): this {
+    if (this.disposed) {
+      return this;
+    }
+
     if (options) {
       Object.assign(this.options, resolveOptions(this.hooks.defaultOptions, options));
       this.transport = createTransport(this.options);
@@ -170,100 +127,102 @@ export abstract class BaseCaptcha {
       this.submitter = new Submitter(this.options, this.transport, this.outcome);
     }
 
-    this.dom.setRoot(this.behaviour.buildModal(this.options));
-    this.modal.mount();
-    this.theme.apply(this.options.theme);
-    this.modal.setType(this.hooks.type);
+    this.dom.setRoot(this.adapter.buildModal(this.options));
+    this.dialog.mount();
+    this.dialog.applyTheme(this.options.theme);
+    this.dialog.setType(this.hooks.type);
 
-    this.behaviour.attachInteraction();
-    this.bindTools();
+    this.adapter.attach();
     this.trigger.bind(() => this.show());
     this.bindFormError();
-    this.hiddenInput.mount();
+    this.guard.mount();
 
     return this;
   }
 
-  /** 类型特有工具按钮绑定（滑动包还需绑定关闭按钮）。 */
-  protected bindTools(): void {}
-
-  /** 绑定到弹窗内按钮，避免重复绑定。 */
-  protected bindButton(selector: string, action: () => void, attr = 'xqCaptchaBound'): void {
-    const node = this.dom.query<HTMLElement>(selector);
-
-    if (!node || node.dataset[attr] === '1') {
+  show(): void {
+    if (this.disposed) {
       return;
     }
 
-    node.dataset[attr] = '1';
-    node.addEventListener('click', action);
-  }
-
-  show(): void {
     this.clearTimers();
     this.state.beginRound();
-    this.behaviour.resetForShow();
-    this.hiddenInput.block();
+    this.tokens.revoke();
+    this.adapter.reset();
+    this.guard.block();
     this.trigger.showPlaceholder();
-    this.message.hideOk();
+    this.dialog.hideOk();
 
-    this.modal.open();
+    this.dialog.open();
     this.refresh();
     this.callbacks.emit('show');
   }
 
   hide(): void {
-    this.behaviour.suspendInteraction();
-    this.modal.close();
+    if (this.disposed) {
+      return;
+    }
+
+    this.adapter.suspend();
+    // 弹窗关闭后这一轮已无人查看，在途的出图 / 校验请求直接中止。
+    this.rounds.idle();
+    this.dialog.close();
     this.callbacks.emit('hide');
   }
 
   refresh(): void {
-    this.clearFailTimer();
-    // beginRefresh 会清掉 challengeId：旧图对应的 id 不能再用于新图。
-    this.state.beginRefresh();
-    this.behaviour.prepareRefresh();
+    if (this.disposed) {
+      return;
+    }
 
-    const seq = ++this.refreshSeq;
+    this.clearFailTimer();
+    this.state.beginRefresh();
+    this.adapter.prepareRefresh();
+
+    // begin() 会中止上一轮的请求：旧图既不会画出来，也不会配到新 challenge_id。
+    const round = this.rounds.begin();
 
     this.dataClient
-      .load()
+      .load(round.signal)
       .then((data) => {
-        // 期间又发起了新的刷新，这一轮的结果作废（否则会出现旧图配新 id）。
-        if (seq !== this.refreshSeq) {
+        if (this.invalid(round)) {
           return;
         }
 
         // challenge_id 必须和「这次要画的图」同步落库，不能等到图片解码完再写。
-        this.state.challengeId = data.challenge_id ?? null;
+        this.rounds.ready(round, data.challenge_id ?? null);
 
-        return this.behaviour.applyData(data);
+        return this.adapter.render(data);
       })
       .catch((error: unknown) => {
-        if (seq !== this.refreshSeq) {
+        if (this.invalid(round) || isAbortError(error)) {
           return;
         }
 
         console.error(`${this.hooks.logPrefix}: 获取验证码失败`, error);
-        // 数据解析/请求失败时 applyData 不会被调用，loading 会一直转。
+        // 数据解析/请求失败时 render 不会被调用，loading 会一直转。
         // 这里给出可见反馈并置回未通过守卫；不自动刷新，避免后端持续失败时死循环。
-        this.behaviour.onDataError?.();
+        this.rounds.fail(round);
+        this.adapter.onDataError();
         const reason = error instanceof Error ? error.message : this.options.failText;
-        this.message.show(reason, false);
+        this.dialog.show(reason, false);
         this.state.busy = false;
-        this.state.passed = false;
-        this.state.token = null;
-        this.state.challengeId = null;
-        this.hiddenInput.block();
+        this.tokens.revoke();
+        this.guard.block();
         this.callbacks.emit('fail', reason);
       });
   }
 
   reset(): this {
+    if (this.disposed) {
+      return this;
+    }
+
     this.hide();
     this.clearTimers();
     this.state.beginRound();
-    this.hiddenInput.block();
+    this.tokens.revoke();
+    this.guard.block();
     this.trigger.showPlaceholder();
     this.refresh();
     this.callbacks.emit('reset');
@@ -271,11 +230,11 @@ export abstract class BaseCaptcha {
   }
 
   result(): boolean {
-    return this.state.passed;
+    return this.tokens.passed;
   }
 
   getToken(): string | null {
-    return this.state.token;
+    return this.tokens.token;
   }
 
   getCaptchaType(): CaptchaType {
@@ -283,8 +242,12 @@ export abstract class BaseCaptcha {
   }
 
   setTheme(theme: ThemeName): this {
+    if (this.disposed) {
+      return this;
+    }
+
     this.options.theme = theme || 'auto';
-    this.theme.apply(this.options.theme);
+    this.dialog.applyTheme(this.options.theme);
     return this;
   }
 
@@ -324,40 +287,79 @@ export abstract class BaseCaptcha {
   }
 
   dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    this.disposed = true;
     this.clearTimers();
-    this.behaviour.detachInteraction();
+    // 终态：在途请求中止，之后的响应一律不再落 UI。
+    this.rounds.dispose();
+    this.adapter.detach();
+    this.adapter.destroy();
     this.trigger.detach();
-    this.message.dispose();
-    this.theme.dispose();
-    this.modal.dispose();
-    this.hiddenInput.dispose();
+    this.dialog.dispose();
+    this.guard.dispose();
 
     if (this.formErrorHandler) {
       document.removeEventListener(FORM_ERROR_EVENT, this.formErrorHandler);
       this.formErrorHandler = null;
     }
+
+    // dispose 之后宿主注册的回调全部失效，迟到的定时器与 Promise 碰不到外部代码。
+    this.callbacks.clear();
   }
 
-  protected submit(data: Record<string, unknown>): void {
-    this.submitter.submit(buildCheckPayload(data, this.state.challengeId));
+  /** 是否已经不再接受这一轮的结果（dispose 或已被更新的轮次取代）。 */
+  protected invalid(round: Round | null | undefined): boolean {
+    return this.disposed || !this.rounds.isCurrent(round);
+  }
+
+  /**
+   * 适配器在作答完成时调用：取答案、挂本轮 challenge_id、进入 submitting 并提交。
+   * 状态机拒绝重复提交，因此交互层连点不会打出两次请求。
+   */
+  protected commit(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    const round = this.rounds.active;
+
+    if (!round) {
+      return;
+    }
+
+    const answer = this.adapter.collectAnswer();
+
+    if (!answer || !this.rounds.submitting(round)) {
+      return;
+    }
+
+    this.state.busy = true;
+    this.submitter.submit(buildCheckPayload(answer, round.challengeId), round);
   }
 
   protected emitRefresh(): void {
+    if (this.disposed) {
+      return;
+    }
+
     this.callbacks.emit('refresh', this.hooks.type, false);
   }
 
-  protected handleSuccess(result: CheckResult): void {
-    this.state.busy = false;
-    this.state.passed = true;
-
-    if (result.token) {
-      this.state.token = result.token;
+  protected handleSuccess(result: CheckResult, round: Round): void {
+    if (this.invalid(round) || !this.rounds.settle(round, true)) {
+      return;
     }
 
-    this.trigger.showSuccess();
-    this.message.show(this.options.successText, true);
+    this.state.busy = false;
+    this.tokens.grant(result.token);
 
-    this.hiddenInput.sync(this.getToken());
+    this.trigger.showSuccess();
+    this.dialog.show(this.options.successText, true);
+
+    this.guard.sync(this.getToken());
 
     this.clearSuccessTimer();
     this.successHideTimer = window.setTimeout(() => {
@@ -368,25 +370,30 @@ export abstract class BaseCaptcha {
     this.callbacks.emit('success', this.getToken());
   }
 
-  protected handleFail(message: string): void {
-    this.state.busy = false;
-    this.state.passed = false;
-    this.state.token = null;
-    // 202 一律视为本轮作废：清掉 challenge_id，下面的定时器会重新拉图拿新 id。
-    // 不要拿旧 id 重试，服务端会把过期 id 判成「验证码已过期，请刷新重试」。
-    this.state.challengeId = null;
-    this.hiddenInput.block();
+  protected handleFail(message: string, round: Round): void {
+    if (this.invalid(round) || !this.rounds.settle(round, false)) {
+      return;
+    }
 
-    this.behaviour.markFailures();
-    this.modal.shake();
-    this.message.show(message, false);
+    this.state.busy = false;
+    this.tokens.revoke();
+    this.guard.block();
+
+    this.adapter.markFailures();
+    this.dialog.shake();
+    this.dialog.show(message, false);
     this.trigger.showFail();
     this.callbacks.emit('fail', message);
 
     this.clearFailTimer();
     this.failRefreshTimer = window.setTimeout(() => {
       this.failRefreshTimer = null;
-      this.behaviour.beforeFailRefresh();
+
+      if (this.disposed) {
+        return;
+      }
+
+      this.adapter.beforeRefresh();
       this.state.busy = false;
       this.refresh();
     }, FAIL_REFRESH_MS);
