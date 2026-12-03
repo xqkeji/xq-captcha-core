@@ -99,16 +99,25 @@ export class FormGuard {
     this.form = null;
   }
 
+  /**
+   * 该节点是否是本实例守卫所属的表单。
+   * 同页多个实例共用同一个 handleDom 选择器，宿主派发表单错误事件时
+   * 只能复位自己那张表单，否则每个实例都会各自重来一遍、各发一次出图请求。
+   */
+  owns(target: EventTarget | null): boolean {
+    return this.form !== null && this.form === target;
+  }
+
   /** 在触发器所属表单内解析静态守卫元素；找不到则不启用守卫模式。 */
   private resolve(): void {
-    const name = this.options.inputName;
-    if (!name) {
-      return;
-    }
-
     const trigger = this.dom.queryGlobal<HTMLElement>(this.options.handleDom);
     if (trigger) {
       this.form = trigger.closest('form');
+    }
+
+    const name = this.options.inputName;
+    if (!name) {
+      return;
     }
 
     const scope: ParentNode = this.form ?? document;

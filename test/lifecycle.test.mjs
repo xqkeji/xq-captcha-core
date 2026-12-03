@@ -275,9 +275,29 @@ test('提交走 collectAnswer + challenge_id，重复提交只发一次请求', 
   assert.equal(harness.requests.filter((entry) => entry.method === 'POST').length, 1);
   assert.deepEqual(post.data, { points: [{ x: 12, y: 30, t: 0 }], challenge_id: 'ch_1' });
   assert.equal(post.signal, harness.captcha.rounds.active.signal);
-  assert.equal(harness.captcha.state.busy, true);
+  // 交互层读的输入闸门就是上下文里的轮次阶段，不再有第二套 busy 标志。
+  assert.equal(harness.adapter.ctx.phase, 'submitting');
   assert.equal(harness.captcha.rounds.phase, 'submitting');
   assert.equal(harness.calls.filter((call) => call === 'collectAnswer').length, 2);
+});
+
+test('acceptsInput 是唯一输入闸门：图片就绪 + 轮次 ready 才收作答', async () => {
+  const harness = setup();
+  harness.captcha.init();
+  const ctx = harness.adapter.ctx;
+  assert.equal(ctx.acceptsInput(), false, '还没出图');
+
+  harness.captcha.show();
+  await flush();
+  assert.equal(ctx.acceptsInput(), false, 'loading 中不接受输入');
+
+  data(harness, 'ch_1');
+  await flush();
+  assert.equal(ctx.acceptsInput(), true);
+
+  ctx.commit();
+  await flush();
+  assert.equal(ctx.acceptsInput(), false, '提交在途不再收输入');
 });
 
 test('校验通过：放行表单守卫、写令牌、2 秒后自动关闭', async () => {
@@ -347,7 +367,8 @@ test('出图失败：遮罩转失败态并提示，不自动刷图', async () =>
   assert.equal(harness.tree.loading.classList.contains('xq-captcha-loading-error'), true);
   assert.equal(harness.tree.err.textContent, '验证码已过期，请刷新重试');
   assert.equal(harness.captcha.rounds.phase, 'failed');
-  assert.equal(harness.captcha.state.busy, false);
+  assert.equal(harness.adapter.ctx.phase, 'failed');
+  assert.equal(harness.captcha.state.imgLoaded, false);
   assert.deepEqual(harness.events, ['show', 'fail:验证码已过期，请刷新重试']);
 
   mock.timers.runAll();
@@ -413,4 +434,41 @@ test('setHint 只写 hooks.shell.hint 声明的节点，未声明 hint 时静默
   // 宿主自带的弹窗里没有提示条：适配器照常调 setHint，内核查不到节点也不能抛错。
   const bare = new CaptchaDialog(new Dom(), { ...HOOKS.shell, hint: undefined }, { onUserClose: () => {} });
   assert.doesNotThrow(() => bare.setHint('无提示条'));
+});
+
+test('表单错误事件只复位本实例所属的表单', async () => {
+  const harness = setup();
+  harness.captcha.init();
+  harness.captcha.show();
+  await flush();
+  data(harness, 'ch_1');
+  await flush();
+
+  const own = harness.tree.trigger.parentNode;
+
+  // 另一张表单里也放一个触发器：按 handleDom 选择器匹配会误判成「我的表单」，
+  // 同页多实例就会各自复位、各发一次出图请求。
+  const other = fakeNode('form');
+  const otherTrigger = fakeNode('div');
+  otherTrigger.classList.add('xq-captcha');
+  other.append(otherTrigger);
+  document.body.append(other);
+
+  const fire = (target) => {
+    for (const listener of [...document.listeners]) {
+      if (listener.type === 'xq.form.error') {
+        listener.fn({ type: 'xq.form.error', target });
+      }
+    }
+  };
+
+  harness.events.length = 0;
+  fire(other);
+  await flush();
+  assert.deepEqual(harness.events, [], '别人家的表单报错不该让本实例重来');
+
+  fire(own);
+  await flush();
+  assert.deepEqual(harness.events, ['hide', 'reset']);
+  assert.equal(harness.captcha.result(), false);
 });

@@ -1,4 +1,5 @@
 import type { CaptchaData, CaptchaType } from './core/types';
+import type { RoundPhase } from './core/round';
 import type { RoundState } from './core/state';
 import type { BaseOptions } from './core/options';
 import type { Dom } from './ui/dom';
@@ -21,6 +22,19 @@ export interface CaptchaContext {
   /** 当前轮次的 roundId：出图与校验共用同一个标识。 */
   roundId: string | null;
   /**
+   * 当前轮次的阶段。交互层一般用不到它——能不能作答直接问 `acceptsInput()`；
+   * 只有在需要区分「加载中 / 已提交 / 已失败」画不同反馈时才读。
+   */
+  phase: RoundPhase;
+  /**
+   * 本轮是否还接受作答输入：图片已就绪且轮次处于 `ready`。
+   *
+   * 这是唯一的输入闸门，各类型不要自己写 `imgLoaded && phase === 'ready'`——
+   * 两处口径迟早漂移成一套锁管不住另一套。手势自身的中间态（如滑块拖动中）
+   * 由类型包自己的状态追加判断。
+   */
+  acceptsInput(): boolean;
+  /**
    * 作答完成，请求内核提交本轮答案。
    * 内核会取 collectAnswer()、挂上 challenge_id、走状态机并带上本轮的 AbortSignal。
    */
@@ -42,6 +56,9 @@ export interface CaptchaContext {
  *
  * 其余交互钩子全部有默认实现，按需覆盖即可，接入新类型不必空写九个方法。
  * 所有方法都只在组件未 dispose 时被调用。
+ *
+ * 类型自己有背景画布时改继承 `CanvasAdapter`（本文件之外，主入口导出）：
+ * 渲染仪式与「本轮就绪」的收尾收在那里，不必每个类型照抄一遍。
  */
 export abstract class CaptchaAdapter {
   protected ctx!: CaptchaContext;

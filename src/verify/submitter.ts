@@ -24,7 +24,11 @@ export class Submitter {
     this.transport
       .request('POST', this.options.checkUrl, data, round.signal)
       .then((body) => {
-        const result = parseCheckResponse(body, this.options.failText);
+        const result = parseCheckResponse(
+          body,
+          this.options.failText,
+          this.options.legacyOkText,
+        );
 
         // 业务校验失败（HTTP 200 但 success=false）必须走失败分支，
         // 否则会把错误的点选/滑动判为通过并放行表单守卫。

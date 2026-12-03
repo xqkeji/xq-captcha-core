@@ -5,6 +5,7 @@ export { FormGuard } from './ui/form-guard';
 export { loadImage } from './ui/image';
 export { CanvasSurface, context2d } from './ui/canvas';
 export type { CanvasSpec } from './ui/canvas';
+export { CanvasAdapter } from './ui/canvas-adapter';
 export { Loading } from './ui/loading';
 export type { LoadingSpec } from './ui/loading';
 export { Message } from './ui/message';

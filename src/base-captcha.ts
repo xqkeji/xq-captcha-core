@@ -2,12 +2,11 @@ import { Callbacks } from './core/callbacks';
 import { DataClient } from './core/data-client';
 import { isAbortError } from './core/http';
 import { createTransport, resolveOptions, type BaseOptions } from './core/options';
-import { RoundController } from './core/round';
+import { RoundController, type Round, type RoundPhase } from './core/round';
 import { RoundState } from './core/state';
 import { TokenStore } from './core/tokens';
 import type { CaptchaType, CheckResult, Theme as ThemeName } from './core/types';
 import type { Transport } from './core/http';
-import type { Round } from './core/round';
 import { CaptchaDialog, type DialogHooks } from './ui/captcha-dialog';
 import { Dom } from './ui/dom';
 import { FormGuard } from './ui/form-guard';
@@ -39,7 +38,13 @@ export interface CaptchaHooks {
  * 公开 API 全部在此实现；类型差异由 CaptchaAdapter（交互与绘制）
  * 和 CaptchaHooks（选择器与类名）注入，内核只做状态与请求编排。
  */
-export abstract class BaseCaptcha {
+/**
+ * 类型包的门面基类：把适配器、hooks 与选项接进内核编排。
+ *
+ * 泛型参数只让子类的 `this.adapter` 保住具体类型，门面壳就不必再自存一份适配器字段；
+ * 不写参数时等同于 `CaptchaAdapter`，宿主的 `extends BaseCaptcha` 照旧可用。
+ */
+export abstract class BaseCaptcha<A extends CaptchaAdapter = CaptchaAdapter> {
   protected readonly options: BaseOptions;
   protected readonly dom: Dom;
   protected readonly state: RoundState;
@@ -67,7 +72,7 @@ export abstract class BaseCaptcha {
   };
 
   constructor(
-    protected readonly adapter: CaptchaAdapter,
+    protected readonly adapter: A,
     protected readonly hooks: CaptchaHooks,
     options: Partial<BaseOptions> = {},
   ) {
@@ -89,6 +94,10 @@ export abstract class BaseCaptcha {
       get roundId(): string | null {
         return rounds.active?.roundId ?? null;
       },
+      get phase(): RoundPhase {
+        return rounds.phase;
+      },
+      acceptsInput: () => this.state.imgLoaded && rounds.phase === 'ready',
       commit: () => this.commit(),
       setHint: (text) => this.dialog.setHint(text),
       emitRefresh: () => this.emitRefresh(),
@@ -206,7 +215,6 @@ export abstract class BaseCaptcha {
         this.adapter.onDataError();
         const reason = error instanceof Error ? error.message : this.options.failText;
         this.dialog.show(reason, false);
-        this.state.busy = false;
         this.tokens.revoke();
         this.guard.block();
         this.callbacks.emit('fail', reason);
@@ -336,7 +344,6 @@ export abstract class BaseCaptcha {
       return;
     }
 
-    this.state.busy = true;
     this.submitter.submit(buildCheckPayload(answer, round.challengeId), round);
   }
 
@@ -353,7 +360,6 @@ export abstract class BaseCaptcha {
       return;
     }
 
-    this.state.busy = false;
     this.tokens.grant(result.token);
 
     this.trigger.showSuccess();
@@ -375,7 +381,6 @@ export abstract class BaseCaptcha {
       return;
     }
 
-    this.state.busy = false;
     this.tokens.revoke();
     this.guard.block();
 
@@ -394,7 +399,6 @@ export abstract class BaseCaptcha {
       }
 
       this.adapter.beforeRefresh();
-      this.state.busy = false;
       this.refresh();
     }, FAIL_REFRESH_MS);
   }
@@ -405,9 +409,8 @@ export abstract class BaseCaptcha {
     }
 
     this.formErrorHandler = (event) => {
-      const form = event.target;
-
-      if (!(form instanceof Element) || !form.querySelector(this.options.handleDom)) {
+      // 只复位本实例所属的表单：按 handleDom 选择器匹配会让同页其它实例跟着重来。
+      if (!this.guard.owns(event.target)) {
         return;
       }
 

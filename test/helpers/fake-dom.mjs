@@ -220,6 +220,15 @@ export function fakeNode(tag, attrs = {}) {
     getBoundingClientRect() {
       return { width: 240, height: 150, left: 0, top: 0 };
     },
+    /** 画布桩：记下绘制调用，够 CanvasSurface 用，不实现 2D 语义。 */
+    getContext() {
+      this.paintOps = this.paintOps ?? [];
+
+      return {
+        drawImage: (...args) => this.paintOps.push(['drawImage', ...args]),
+        clearRect: (...args) => this.paintOps.push(['clearRect', ...args]),
+      };
+    },
     replaceChildren(...nodes) {
       this.children = [];
       this.append(...nodes);

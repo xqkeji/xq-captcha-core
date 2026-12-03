@@ -23,6 +23,11 @@ export interface BaseOptions {
   autoInsertInput: boolean;
   /** 宿主页存在静态守卫 input 时，未通过验证显示的原生提示文案。 */
   guardText: string;
+  /**
+   * 是否接受非 JSON 的纯文本成功标记（`ok` / `true` / `1`）——只为兼容 1.x 老后端保留。
+   * 打开后任何返回 `1` 的端点都会被当成验证通过，默认关闭。
+   */
+  legacyOkText: boolean;
   timeout: number;
   copyright: Copyright;
   transport?: Transport;
@@ -42,6 +47,7 @@ export const BASE_OPTIONS: BaseOptions = {
   inputName: 'xq_captcha_token',
   autoInsertInput: true,
   guardText: '请先完成人机验证',
+  legacyOkText: false,
   timeout: 10000,
   copyright: {
     text: '© xqkeji.cn',

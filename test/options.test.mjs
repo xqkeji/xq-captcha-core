@@ -7,6 +7,8 @@ test('默认后端地址与令牌字段名', () => {
   assert.equal(BASE_OPTIONS.checkUrl, '/admin/user/captchacheck');
   assert.equal(BASE_OPTIONS.inputName, 'xq_captcha_token');
   assert.equal(BASE_OPTIONS.handleDom, '.xq-captcha');
+  // 纯文本成功标记属于老后端兼容位，默认必须关着，否则任何返回 1 的端点都算通过。
+  assert.equal(BASE_OPTIONS.legacyOkText, false);
 });
 
 test('resolveOptions 合并嵌套 copyright', () => {

@@ -28,11 +28,41 @@ test('兼容 {code,data} 信封，从 data 层取 token/message', () => {
     parseCheckResponse('{"code":500,"data":{"success":false,"message":"答错了"}}', '兜底').success,
     false,
   );
+  // 顶层带 message 的信封：令牌仍在 data 层，取值要跨层回落，不能因为选了顶层而丢令牌。
+  assert.deepEqual(
+    parseCheckResponse('{"code":200,"message":"ok","data":{"token":"tk_deep"}}', '兜底'),
+    { success: true, token: 'tk_deep', message: 'ok' },
+  );
+  // 无 data 层时顶层字段照旧生效。
+  assert.equal(parseCheckResponse('{"code":200,"token":"tk_flat"}', '兜底').token, 'tk_flat');
 });
 
-test('纯文本 legacy ok', () => {
-  assert.equal(parseCheckResponse('OK', '兜底').success, true);
-  assert.equal(parseCheckResponse('nope', '兜底').success, false);
+test('显式 success 优先：信封里的业务失败不被顶层 code 翻案', () => {
+  // 后端把「答错了」包进 {code:200,...} 时，code 只代表请求送达，不代表作答通过。
+  assert.equal(
+    parseCheckResponse('{"code":200,"message":"ok","data":{"success":false,"token":null}}', '兜底')
+      .success,
+    false,
+  );
+  assert.equal(
+    parseCheckResponse('{"code":200,"data":{"success":false}}', '兜底').success,
+    false,
+  );
+  // 顶层 success:false 也不被同层的 code:200 覆盖。
+  assert.equal(parseCheckResponse('{"code":200,"success":false}', '兜底').success, false);
+  // 数据层的失败同样压得住 status。
+  assert.equal(
+    parseCheckResponse('{"status":"ok","data":{"success":false}}', '兜底').success,
+    false,
+  );
+});
+
+test('纯文本 legacy ok 默认关闭，需 legacyOkText 显式开启', () => {
+  assert.equal(parseCheckResponse('OK', '兜底').success, false);
+  assert.equal(parseCheckResponse('1', '兜底').success, false);
+  assert.equal(parseCheckResponse('nope', '兜底', true).success, false);
+  assert.equal(parseCheckResponse('OK', '兜底', true).success, true);
+  assert.equal(parseCheckResponse('true', '兜底', true).success, true);
 });
 
 test('token 缺失时为 null，message 缺失时用兜底', () => {

@@ -12,7 +12,7 @@ export type { BaseOptions, Copyright } from './core/options';
 export { PointRecorder } from './core/points';
 export { Round, RoundController } from './core/round';
 export type { RoundPhase } from './core/round';
-export { RoundState } from './core/state';
+export { DEFAULT_BG, RoundState } from './core/state';
 export { TokenStore } from './core/tokens';
 export type {
   CallbackMap,
