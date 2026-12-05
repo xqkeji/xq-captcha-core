@@ -44,8 +44,11 @@ export interface ModalShellSpec {
   close?: { mode: 'dismiss' | 'manual'; class?: string; label?: string };
   /** modal-body 内容插槽：messages 之前 / 之后。 */
   body: { top?: HTMLElement[]; bottom?: HTMLElement[] };
-  /** 成功 / 失败反馈条的完整类名。 */
-  messages: { ok: string; error: string };
+  /**
+   * 成功 / 失败反馈条的完整类名。`container` 给出时两条塞进该节点
+   * （类型包自己的画布容器，便于相对画布定位），缺省落在 top / bottom 插槽之间。
+   */
+  messages: { ok: string; error: string; container?: HTMLElement };
   /** modal-footer 附加类名。 */
   footerClass?: string;
   /** 版权链接类名。 */
@@ -99,8 +102,16 @@ export function buildModalShell(options: BaseOptions, spec: ModalShellSpec): HTM
   content.append(header);
 
   const body = el('div', 'modal-body');
+  const messages = buildMessages(spec.messages);
+
   body.append(...(spec.body.top ?? []));
-  body.append(...buildMessages(spec.messages));
+
+  if (spec.messages.container) {
+    spec.messages.container.append(...messages);
+  } else {
+    body.append(...messages);
+  }
+
   body.append(...(spec.body.bottom ?? []));
   content.append(body);
 

@@ -88,6 +88,10 @@ roundId / phase / acceptsInput / commit / setHint / emitRefresh`，不要自行�
    取代，直接 `return`——别画自己的叠加层，也别 `markReady()`。
 9. **覆盖 `attach()` / `detach()` 必须调 `super`**：`window` 的 resize 绑定与解绑在 `CanvasAdapter` 里，
    漏掉 super 等于把这层静默删掉，且不报错。
+10. **反馈条落点是 `ModalShellSpec.messages.container`**：`messages.ok / error` 只声明两条的完整类名，
+    节点由 core 建好并常驻 `hidden`。给出 `container` 就把两条塞进该节点（一般是类型自己的画布容器，
+    条相对图片定位，滑轨或提示文案的高度变化挤不走它）；缺省落在 `body.top` 与 `body.bottom` 之间。
+    条浮在作答区上时，样式要配 `pointer-events: none`，否则画布那一横条的点击会被吞掉。
 
 ## 导出
 
