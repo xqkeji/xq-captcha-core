@@ -1,7 +1,7 @@
 import type { Dom } from './dom';
 
-const OK_VISIBLE_MS = 3000;
-const ERROR_VISIBLE_MS = 2000;
+/** 刻意长于内核的 FAIL_REFRESH_MS：自动换图后红条仍留在新图上，才看得到失败原因。 */
+const VISIBLE_MS = 3000;
 /** 与 Bootstrap `.fade` 的过渡时长一致。 */
 const FADE_MS = 150;
 
@@ -48,7 +48,7 @@ export class Message {
             target.hidden = true;
           }, FADE_MS),
         );
-      }, ok ? OK_VISIBLE_MS : ERROR_VISIBLE_MS),
+      }, VISIBLE_MS),
     );
   }
 
